@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Dastavez — Voice Rant to Dispute Packet Sequence",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "column_fit": "spread",
+    "viewBox": [1040, 658]
+  },
+  "participants": [
+    { "id": "user", "type": "external", "label": "User", "sublabel": "Mic & browser" },
+    { "id": "ui", "type": "frontend", "label": "UI Panels", "sublabel": "Voice & Packet" },
+    { "id": "hook", "type": "frontend", "label": "VoiceHook", "sublabel": "useVoiceAgent.ts" },
+    { "id": "api", "type": "backend", "label": "/api/session", "sublabel": "Next.js server" },
+    { "id": "gemini", "type": "cloud", "label": "Gemini Live", "sublabel": "v1beta WebRTC" },
+    { "id": "reducer", "type": "backend", "label": "Reducer", "sublabel": "packetReducer.ts" },
+    { "id": "storage", "type": "database", "label": "Storage", "sublabel": "localStorage/Export" }
+  ],
+  "segments": [
+    { "from": 152, "to": 288, "label": "1. Ephemeral Token & WebRTC" },
+    { "from": 298, "to": 436, "label": "2. Spoken Hinglish & Tool Loop" },
+    { "from": 446, "to": 592, "label": "3. Draft, Verify & Export" }
+  ],
+  "messages": [
+    { "id": "m1", "from": "user", "to": "ui", "y": 178, "label": "Start Talking", "variant": "emphasis" },
+    { "id": "m2", "from": "ui", "to": "hook", "y": 208, "label": "getUserMedia() + POST", "variant": "default" },
+    { "id": "m3", "from": "hook", "to": "api", "y": 238, "label": "POST { languageMode }", "variant": "emphasis" },
+    { "id": "m4", "from": "api", "to": "gemini", "y": 268, "label": "create(store:false) + authToken", "variant": "security" },
+
+    { "id": "m5", "from": "hook", "to": "gemini", "y": 326, "label": "connect(WebRTC, authToken)", "variant": "emphasis" },
+    { "id": "m6", "from": "user", "to": "gemini", "y": 356, "label": "Hinglish rant (RTP audio)", "variant": "emphasis" },
+    { "id": "m7", "from": "gemini", "to": "hook", "y": 386, "label": "transcript + function_call", "variant": "dashed" },
+    { "id": "m8", "from": "hook", "to": "reducer", "y": 416, "label": "executeToolCall -> missing_fields", "variant": "default" },
+
+    { "id": "m9", "from": "hook", "to": "gemini", "y": 474, "label": "function_result / mode:'immediate'", "variant": "emphasis" },
+    { "id": "m10", "from": "gemini", "to": "user", "y": 504, "label": "follow-up / barge-in / complete", "variant": "return" },
+    { "id": "m11", "from": "reducer", "to": "storage", "y": 536, "label": "draft saved (localStorage)", "variant": "dashed" },
+    { "id": "m12", "from": "ui", "to": "storage", "y": 568, "label": "mailto / wa.me / .md / PDF", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "ui", "from": 172, "to": 214, "type": "frontend" },
+    { "participant": "hook", "from": 202, "to": 244, "type": "frontend" },
+    { "participant": "api", "from": 232, "to": 274, "type": "backend" },
+    { "participant": "gemini", "from": 262, "to": 278, "type": "cloud" },
+    { "participant": "hook", "from": 320, "to": 424, "type": "frontend" },
+    { "participant": "gemini", "from": 320, "to": 394, "type": "cloud" },
+    { "participant": "reducer", "from": 410, "to": 542, "type": "backend" },
+    { "participant": "hook", "from": 468, "to": 482, "type": "frontend" },
+    { "participant": "gemini", "from": 468, "to": 512, "type": "cloud" },
+    { "participant": "storage", "from": 530, "to": 576, "type": "database" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "API Key Isolation",
+      "items": [
+        "/api/session holds GEMINI_API_KEY server-side",
+        "Browser receives only a scoped auth_token"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Grounded Tool Loop",
+      "items": [
+        "missing_fields guides each next question",
+        "transcript_id map prevents speaker mislabels"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Human-in-the-Loop",
+      "items": [
+        "localStorage keeps drafts safe on refresh",
+        "Verify spoken ₹ amounts before export"
+      ]
+    }
+  ]
+}

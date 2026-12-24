@@ -1,0 +1,110 @@
+# Dastavez — Voice Rant to Formal Dispute Packet
+
+> Speak casually in **Hinglish, Hindi, or Indian English** about a real-life annoyance (withheld PG deposit, damaged delivery, overcharged bill, broken Wi-Fi). **Dastavez** listens, asks *only* the missing factual questions, and builds a send-ready formal email, WhatsApp follow-up, chronological timeline, and missing-proof checklist **live while you talk**.
+
+---
+
+## 1. Why This Use Case (and Why Talking Wins)
+
+When someone's ₹15,000 security deposit is stuck or a delivery arrives smashed, they are frustrated and rambling — nobody wants to fill out a 12-field complaint form or stare at a blank email composer.
+
+- **Not a mock interview / support bot / booking bot:** Most voice agent demos are clones of the same Q&A loop. Dastavez turns messy, emotional **spoken venting** into a calm, structured, **ready-to-send document packet**.
+- **Talking is genuinely better than typing here:** People naturally remember details out of order when speaking ("oh wait, I also sent 3 WhatsApps on Tuesday"). The agent handles non-linear narration, filters noise, tracks what's still missing, and asks one targeted question at a time.
+- **Does something useful at the end (not just chat):** Four live tool calls assemble a packet you can immediately inspect, inline-edit (to fix misheard amounts/names), copy, launch in your mail app (`mailto:`), share on WhatsApp (`wa.me`), download as `.md`, or print to PDF.
+
+---
+
+## 2. How It Works (Architecture)
+
+```text
+Browser Mic (WebRTC: echoCancel + noiseSuppress)
+        │
+        ▼
+Next.js Client (hooks/useVoiceAgent.ts)
+  ├── POST /api/session ──► Server mints Gemini Live 1 interaction (store: false)
+  │                          + ephemeral auth_token (API key never leaves server)
+  └── Direct WebRTC RTP + DataChannel ("events") ◄──► Gemini Live 1 (v1beta)
+        ├── Live transcripts (output.transcript.*)
+        ├── Native barge-in (output.interrupted)
+        └── function_call ──► lib/packetReducer.ts ──► Live Packet UI + localStorage
+                              └── function_result (returns remaining missing_fields!)
+```
+
+**Why this stack?**
+- **One Next.js app (`npm run dev`):** No Python sidecar, no database, no auth boilerplate — easy to run, understand, and modify live on a screen share.
+- **`gemini-live-1` over WebRTC (`v1beta`):** Stable, Free Tier supported (`5 RPM`, `20 RPD`, `5 concurrent`), native **70+ language code-switching (Hinglish)**, native interruption handling, and `mode: "immediate"` text barge-in for the **"Finish & Draft"** button.
+- **Deterministic tool reducer (`lib/packetReducer.ts`):** Pure TypeScript function with unit tests. Returning `missing_fields` back to the model after every tool call is what keeps the conversation laser-focused instead of rambling.
+
+---
+
+## 3. Run Locally (2 Minutes)
+
+**Prerequisites:** Node.js `>= 20` (tested on Node `22.22.0`) and a free `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey).
+
+```bash
+npm install
+cp .env.example .env.local
+# Add your GEMINI_API_KEY inside .env.local
+npm run dev
+```
+
+Open `http://localhost:3000` in Chrome/Edge, pick **Hinglish / English (IN) / हिन्दी**, and click **Start Talking**.
+
+*(Want to inspect the live tool-call pipeline, packet assembly, and exporters without spending your daily API quota? Click **Replay Sample (No Quota)** on the left panel.)*
+
+### Commands
+```bash
+npm test       # Runs pure unit tests on packetReducer & exporters
+npm run build  # Type-checks and builds production Next.js bundle
+```
+
+---
+
+## 4. Key Files to Know (Walkthrough Map)
+
+| File | Responsibility |
+| :--- | :--- |
+| `app/api/session/route.ts` | Server-only route that creates the `gemini-live-1` interaction (`store: false`) and returns an interaction-scoped ephemeral `auth_token`. |
+| `lib/agentConfig.ts` | System prompt, Hinglish/Hindi/English directives, starter scenarios, and the 4 tool JSON Schemas (`update_case_details`, `add_timeline_event`, `record_evidence_item`, `draft_final_packet`). |
+| `lib/packetReducer.ts` | Defensive, pure state machine for all 4 tool calls, deduplication, `missing_fields`, and completeness scoring. |
+| `hooks/useVoiceAgent.ts` | Full WebRTC lifecycle, mic level meter, transcript upsert, barge-in handling, reconnection guard, and tool-call roundtrip. |
+| `components/VoiceConsole.tsx` | Left pane: voice orb, mic meter, Mute / Finish & Draft / End controls, transcript, collapsible live tool-call trace. |
+| `components/PacketPanel.tsx` | Right pane: inline-editable facts, timeline, toggleable evidence checklist, Email / WhatsApp / Next Step tabs, export buttons. |
+| `lib/exporters.ts` | Pure builders for Markdown, escaped Printable HTML (Print → PDF), `mailto:`, and `wa.me` links. |
+
+---
+
+## 5. Deliberate Trade-Offs (What I Left Out on Purpose)
+
+- **No database or login:** Drafts persist only in `localStorage`. Real testers can open the link and start speaking in 5 seconds, and a Wi-Fi hiccup doesn't wipe collected facts.
+- **No auto-sending email or WhatsApp API:** In a real money dispute, you *must* review names, dates, and rupee amounts before sending. `mailto:` and `wa.me` keep the human in the loop and avoid hallucinated-claim risk.
+- **No server PDF generator (`puppeteer`/`pdfkit`):** A clean print-optimized HTML window (`Print / Save as PDF`) works reliably cross-platform with zero heavy dependencies.
+- **No `gemini-live-duplex-1`:** Duplex 1 is preview-only, English-optimized, and limited to 5 RPD free. `gemini-live-1` is stable, handles Hinglish naturally, and offers 20 RPD free.
+- **No legal advice or statutory citations:** The system prompt explicitly forbids inventing IPC / Consumer Protection Act section numbers — it organizes *your* facts and points only to standard escalation channels.
+
+---
+
+## 6. Real-Person Test Log *(Fill in after your tester tries it!)*
+
+> Assignment requirement: **at least one person other than you must try it.**
+
+| Field | Tester 1 Notes |
+| :--- | :--- |
+| **Who tried it (no coaching)** | _e.g. Hostel roommate / sibling / friend_ |
+| **Scenario they brought** | _e.g. Damaged delivery / pending deposit / Wi-Fi bill_ |
+| **Language mixed** | _e.g. Hinglish_ |
+| **Did they get a usable draft?** | _Yes / Partial / No — why?_ |
+| **Moment of confusion or friction** | _What confused them in the UI or speech?_ |
+| **Fix made after their session** | _Specific code/prompt change you applied_ |
+
+---
+
+## 7. Honest "What Broke" & Known Limitations
+
+Update this section with exact failures observed during your live mic runs:
+
+1. **Free-tier session cap (`20 RPD` / `5 RPM`):** Clicking Start Talking repeatedly during development burns the daily quota quickly. Added a local **Replay Sample (No Quota)** mode and capped automatic reconnects at 2 attempts.
+2. **Spoken Hinglish numbers need human verification:** Phrases like *"pandrah hazaar"* vs *"pachpan sau"* or *"15k"* can still be misparsed in noisy rooms. Added explicit Hindi-number prompt guidance *and* made the ₹ Amount input inline-editable right inside the packet panel.
+3. **Background noise / fan & VAD:** Hostel fans or street traffic can trigger premature barge-in (`output.interrupted`). Headphones help significantly; browser `echoCancellation` + `noiseSuppression` are enabled on `getUserMedia`.
+4. **Placeholder manual fields:** Details the user never mentions (like their own room number, UPI ID, or full name) stay as `[Your Name]` / `[Your UPI ID]` placeholders inside the email draft so the agent never fabricates personal data.
+5. **Corporate/hostel Wi-Fi firewalls & WebRTC:** Some restricted networks block UDP WebRTC media paths. If audio fails to connect, try switching to a mobile hotspot.
