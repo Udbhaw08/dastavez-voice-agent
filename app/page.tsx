@@ -141,6 +141,7 @@ export default function HomePage() {
             onToggleMute={agent.toggleMute}
             onResumeAudio={agent.resumeAudio}
             onSelectOutputId={agent.setSelectedOutputId}
+            onToggleTransportMode={agent.setTransportMode}
             onTogglePlaybackMode={agent.setPlaybackMode}
             onSetFocusLevel={agent.setFocusLevel}
             onSetAutoCutSeconds={agent.setAutoCutSeconds}

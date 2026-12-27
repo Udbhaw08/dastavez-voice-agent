@@ -11,6 +11,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface LiveAudioDiagnostics {
+  transportMode: "websocket" | "webrtc";
+  pcmPacketsPlayed: number;
   ctxState: string;
   trackState: string;
   trackMuted: boolean | null;
@@ -29,6 +31,7 @@ interface AudioCheckPanelProps {
   lockedBaselineRms: number;
   onSelectOutputId: (deviceId: string) => void;
   onTogglePlaybackMode: (mode: "webaudio" | "element") => void;
+  onToggleTransportMode: (mode: "websocket" | "webrtc") => void;
   onLockVoiceBaseline: (rms: number) => void;
 }
 
@@ -45,6 +48,7 @@ export function AudioCheckPanel({
   lockedBaselineRms,
   onSelectOutputId,
   onTogglePlaybackMode,
+  onToggleTransportMode,
   onLockVoiceBaseline,
 }: AudioCheckPanelProps) {
   const [open, setOpen] = useState(true);
@@ -355,34 +359,69 @@ export function AudioCheckPanel({
             </label>
           ) : null}
 
-          {/* Playback engine toggle */}
+          {/* Transport toggle (WebSocket PCM fixes Chrome WebRTC silent audio!) */}
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-muted">Audio engine:</span>
+            <span className="text-muted">Transport:</span>
             <div className="inline-flex rounded-lg border border-line bg-card p-0.5">
               <button
                 type="button"
-                onClick={() => onTogglePlaybackMode("webaudio")}
-                className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
-                  diagnostics.playbackMode === "webaudio"
+                disabled={isActive}
+                onClick={() => onToggleTransportMode("websocket")}
+                title="Direct 24 kHz PCM over WebSocket (recommended for Chrome, mobile, and strict Wi-Fi)"
+                className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                  diagnostics.transportMode === "websocket"
                     ? "bg-accent text-white"
                     : "text-muted hover:text-ink"
                 }`}
               >
-                Web Audio
+                WebSocket PCM
               </button>
               <button
                 type="button"
-                onClick={() => onTogglePlaybackMode("element")}
-                className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
-                  diagnostics.playbackMode === "element"
+                disabled={isActive}
+                onClick={() => onToggleTransportMode("webrtc")}
+                title="Legacy browser WebRTC track playback"
+                className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                  diagnostics.transportMode === "webrtc"
                     ? "bg-accent text-white"
                     : "text-muted hover:text-ink"
                 }`}
               >
-                &lt;audio&gt;
+                WebRTC
               </button>
             </div>
           </div>
+
+          {/* Playback engine toggle (applies only to WebRTC fallback) */}
+          {diagnostics.transportMode === "webrtc" ? (
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-muted">WebRTC audio engine:</span>
+              <div className="inline-flex rounded-lg border border-line bg-card p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onTogglePlaybackMode("element")}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                    diagnostics.playbackMode === "element"
+                      ? "bg-accent text-white"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  &lt;audio&gt;
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTogglePlaybackMode("webaudio")}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                    diagnostics.playbackMode === "webaudio"
+                      ? "bg-accent text-white"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  Web Audio
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {/* Live diagnostic meters */}
           {(micTestRunning || micTestPeak > 0 || isActive) ? (
@@ -420,33 +459,41 @@ export function AudioCheckPanel({
               ) : null}
               {isActive ? (
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted pt-0.5 border-t border-line/60">
+                  <span>
+                    tx:{" "}
+                    <strong className="text-ink">
+                      {diagnostics.transportMode === "websocket" ? "ws-pcm" : "webrtc"}
+                    </strong>
+                  </span>
                   <span>ctx: <strong className="text-ink">{diagnostics.ctxState}</strong></span>
-                  <span>
-                    el:{" "}
-                    <strong className="text-ink">
-                      {diagnostics.audioElPaused === null
-                        ? "—"
-                        : diagnostics.audioElPaused
-                          ? "paused"
-                          : "playing"}
-                    </strong>
-                  </span>
-                  <span>
-                    elMuted:{" "}
-                    <strong className="text-ink">
-                      {diagnostics.audioElMuted === null
-                        ? "—"
-                        : String(diagnostics.audioElMuted)}
-                    </strong>
-                  </span>
-                  <span>tracks: <strong className="text-ink">{diagnostics.remoteTrackCount}</strong></span>
-                  <span>track: <strong className="text-ink">{diagnostics.trackState}</strong></span>
-                  <span>
-                    muted:{" "}
-                    <strong className="text-ink">
-                      {diagnostics.trackMuted === null ? "—" : String(diagnostics.trackMuted)}
-                    </strong>
-                  </span>
+                  {diagnostics.transportMode === "websocket" ? (
+                    <span>
+                      pkts: <strong className="text-ink">{diagnostics.pcmPacketsPlayed}</strong>
+                    </span>
+                  ) : (
+                    <>
+                      <span>
+                        el:{" "}
+                        <strong className="text-ink">
+                          {diagnostics.audioElPaused === null
+                            ? "—"
+                            : diagnostics.audioElPaused
+                              ? "paused"
+                              : "playing"}
+                        </strong>
+                      </span>
+                      <span>
+                        elMuted:{" "}
+                        <strong className="text-ink">
+                          {diagnostics.audioElMuted === null
+                            ? "—"
+                            : String(diagnostics.audioElMuted)}
+                        </strong>
+                      </span>
+                      <span>tracks: <strong className="text-ink">{diagnostics.remoteTrackCount}</strong></span>
+                      <span>track: <strong className="text-ink">{diagnostics.trackState}</strong></span>
+                    </>
+                  )}
                 </div>
               ) : null}
             </div>

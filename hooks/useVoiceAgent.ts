@@ -13,6 +13,11 @@ import {
   createToolLogEntry,
   executeToolCall,
 } from "@/lib/packetReducer";
+import {
+  downsampleTo16kInt16,
+  int16ToBase64,
+  PcmStreamPlayer,
+} from "@/lib/pcmAudio";
 import type {
   DisputePacket,
   LanguageMode,
@@ -43,6 +48,8 @@ type AudioElementWithSink = HTMLAudioElement & {
 interface GenericLiveEvent {
   event_type?: string;
   status?: string;
+  data?: string;
+  mime_type?: string;
   transcript_id?: string;
   source?: "user" | "model";
   transcription_type?: "interim" | "final";
@@ -86,6 +93,7 @@ export function useVoiceAgent({
   const [remoteAudioConnected, setRemoteAudioConnected] = useState(false);
   const [speakerLevel, setSpeakerLevel] = useState(0);
   const [selectedOutputId, setSelectedOutputId] = useState("");
+  const [transportMode, setTransportMode] = useState<"websocket" | "webrtc">("websocket");
   const [playbackMode, setPlaybackMode] = useState<"webaudio" | "element">("element");
   const [focusLevel, setFocusLevel] = useState<FocusLevel>("balanced");
   const [autoCutSeconds, setAutoCutSeconds] = useState<AutoCutSeconds>(5);
@@ -93,7 +101,10 @@ export function useVoiceAgent({
   const [backgroundSuppressed, setBackgroundSuppressed] = useState(false);
   const [workletActive, setWorkletActive] = useState(false);
   const [silenceRemainingSec, setSilenceRemainingSec] = useState<number | null>(null);
+  const [pcmPacketsPlayed, setPcmPacketsPlayed] = useState(0);
   const [audioDiagnostics, setAudioDiagnostics] = useState<LiveAudioDiagnostics>({
+    transportMode: "websocket",
+    pcmPacketsPlayed: 0,
     ctxState: "idle",
     trackState: "none",
     trackMuted: null,
@@ -117,6 +128,8 @@ export function useVoiceAgent({
   const rawMicStreamRef = useRef<MediaStream | null>(null);
   const workletCtxRef = useRef<AudioContext | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const pcmPlayerRef = useRef<PcmStreamPlayer | null>(null);
+  const transportModeRef = useRef<"websocket" | "webrtc">("websocket");
   const focusLevelRef = useRef<FocusLevel>("balanced");
   const autoCutSecondsRef = useRef<AutoCutSeconds>(5);
   const lockedBaselineRef = useRef<number>(0);
@@ -174,6 +187,7 @@ export function useVoiceAgent({
     node.port.postMessage({
       type: "config",
       enabled: level !== "off",
+      emitPcm: transportModeRef.current === "websocket",
       thresholdRatio: preset.thresholdRatio,
       minFloorRms: preset.minFloorRms,
       attenuationGain: preset.attenuationGain,
@@ -181,6 +195,12 @@ export function useVoiceAgent({
       releaseMs: preset.releaseMs,
       noiseMarginMultiplier: preset.noiseMarginMultiplier,
     });
+  }, []);
+
+  const handleSetTransportMode = useCallback((mode: "websocket" | "webrtc") => {
+    transportModeRef.current = mode;
+    setTransportMode(mode);
+    setAudioDiagnostics((prev) => ({ ...prev, transportMode: mode }));
   }, []);
 
   const handleSetFocusLevel = useCallback(
@@ -449,7 +469,8 @@ export function useVoiceAgent({
 
         void applyPlaybackRouting(playbackModeRef.current, selectedOutputIdRef.current);
 
-        setAudioDiagnostics({
+        setAudioDiagnostics((prev) => ({
+          ...prev,
           ctxState: ctx.state,
           trackState: track?.readyState ?? "unknown",
           trackMuted: track ? track.muted : null,
@@ -457,7 +478,7 @@ export function useVoiceAgent({
           audioElPaused: audioElRef.current ? audioElRef.current.paused : null,
           audioElMuted: audioElRef.current ? audioElRef.current.muted : null,
           playbackMode: playbackModeRef.current,
-        });
+        }));
 
         const data = new Uint8Array(analyser.frequencyBinCount);
         const tick = () => {
@@ -493,6 +514,11 @@ export function useVoiceAgent({
       workletCtxRef.current.close().catch(() => {});
       workletCtxRef.current = null;
     }
+    if (pcmPlayerRef.current) {
+      pcmPlayerRef.current.dispose();
+      pcmPlayerRef.current = null;
+    }
+    setPcmPacketsPlayed(0);
     setWorkletActive(false);
     setBackgroundSuppressed(false);
     setSilenceRemainingSec(null);
@@ -594,6 +620,26 @@ export function useVoiceAgent({
 
         if (type === "output.audio.start") {
           setPhase("speaking");
+          if (transportModeRef.current === "websocket" && pcmPlayerRef.current) {
+            pcmPlayerRef.current.setOutputSampleRate(event.mime_type);
+            setRemoteAudioConnected(true);
+          }
+          continue;
+        }
+
+        if (type === "output.audio.append") {
+          if (
+            transportModeRef.current === "websocket" &&
+            event.data &&
+            pcmPlayerRef.current
+          ) {
+            const played = pcmPlayerRef.current.enqueueBase64Pcm(event.data);
+            if (played) {
+              setPhase("speaking");
+              setRemoteAudioConnected(true);
+              setPcmPacketsPlayed(pcmPlayerRef.current.packetsPlayed);
+            }
+          }
           continue;
         }
 
@@ -603,6 +649,8 @@ export function useVoiceAgent({
         }
 
         if (type === "output.interrupted") {
+          // Immediately flush queued 24 kHz PCM buffers on barge-in.
+          pcmPlayerRef.current?.flush();
           setPhase("interrupted");
           setTelemetry((prev) => ({ ...prev, bargeIns: prev.bargeIns + 1 }));
           window.setTimeout(() => {
@@ -696,17 +744,25 @@ export function useVoiceAgent({
           setPhase("reconnecting");
           try {
             session.detach();
-            const transport = transportRef.current;
-            if (!transport) break;
             const clientAi = new GoogleGenAI({
               apiKey: authToken,
               apiVersion: "v1beta",
             });
-            const nextSession = await clientAi.interactions.connect(
-              interactionId,
-              { transport, api_version: "v1beta" },
-              { timeout_ms: 30_000 },
-            );
+            const nextSession =
+              transportModeRef.current === "websocket"
+                ? await clientAi.interactions.connect(
+                    interactionId,
+                    { transport: "websocket", api_version: "v1beta" },
+                    { timeout_ms: 30_000 },
+                  )
+                : transportRef.current
+                  ? await clientAi.interactions.connect(
+                      interactionId,
+                      { transport: transportRef.current, api_version: "v1beta" },
+                      { timeout_ms: 30_000 },
+                    )
+                  : null;
+            if (!nextSession) break;
             sessionRef.current = nextSession;
             setPhase("listening");
             await runEventLoop(nextSession, interactionId, authToken);
@@ -759,6 +815,7 @@ export function useVoiceAgent({
     setIsMuted(false);
     setAudioBlocked(false);
     setRemoteAudioConnected(false);
+    setPcmPacketsPlayed(0);
     setTranscript([]);
     setToolLogs([]);
     setTelemetry({
@@ -767,25 +824,32 @@ export function useVoiceAgent({
     });
     setPhase("connecting");
 
-    // Unlock Web Audio playback synchronously inside the user-gesture click handler
-    // so Chrome never suspends Gemini's incoming WebRTC voice stream.
-    try {
-      if (!remoteAudioCtxRef.current || remoteAudioCtxRef.current.state === "closed") {
-        remoteAudioCtxRef.current = new AudioContext() as AudioContextWithSink;
-      }
-      if (remoteAudioCtxRef.current.state === "suspended") {
-        remoteAudioCtxRef.current.resume().catch(() => {});
-      }
-      if (selectedOutputIdRef.current && typeof remoteAudioCtxRef.current.setSinkId === "function") {
-        remoteAudioCtxRef.current.setSinkId(selectedOutputIdRef.current).catch(() => {});
-      }
-    } catch {
-      // Will fallback to <audio> element.
-    }
+    const activeTransport = transportModeRef.current;
 
-    if (audioElRef.current) {
-      // Keep <audio> muted when Web Audio routing is active to avoid double-echo;
-      // Chrome still requires it attached & playing to pump WebRTC RTP packets.
+    if (activeTransport === "websocket") {
+      // Unlock a single AudioContext synchronously inside the click gesture —
+      // identical multimedia output path as YouTube and the Chime Test!
+      const player = new PcmStreamPlayer({
+        onLevel: setSpeakerLevel,
+        onStateChange: (state) => {
+          setAudioDiagnostics((prev) => ({
+            ...prev,
+            transportMode: "websocket",
+            ctxState: state,
+          }));
+          if (state === "suspended") {
+            setAudioBlocked(true);
+          } else if (state === "running") {
+            setAudioBlocked(false);
+          }
+        },
+      });
+      player.unlock(selectedOutputIdRef.current || undefined);
+      pcmPlayerRef.current = player;
+      setRemoteAudioConnected(true);
+    } else if (audioElRef.current) {
+      // Clean WebRTC fallback: native <audio> playback without tapping remoteStream
+      // through AudioContext (which causes silent audio on some Chrome setups).
       audioElRef.current.muted = playbackModeRef.current === "webaudio";
       audioElRef.current.volume = 1;
     }
@@ -825,6 +889,15 @@ export function useVoiceAgent({
         source.connect(node);
         node.connect(dest);
 
+        // In WebSocket mode there is no WebRTC peer pulling from `dest`, so route
+        // through a muted GainNode into destination to keep Chrome pumping process().
+        if (activeTransport === "websocket") {
+          const silentKeepAlive = wCtx.createGain();
+          silentKeepAlive.gain.value = 0;
+          node.connect(silentKeepAlive);
+          silentKeepAlive.connect(wCtx.destination);
+        }
+
         workletCtxRef.current = wCtx;
         workletNodeRef.current = node;
         sendWorkletConfig(focusLevelRef.current);
@@ -840,8 +913,27 @@ export function useVoiceAgent({
             type?: string;
             isSpeech?: boolean;
             suppressed?: boolean;
+            samples?: Float32Array;
+            sampleRate?: number;
           };
-          if (!data || data.type !== "stats") return;
+          if (!data) return;
+
+          if (data.type === "pcm" && data.samples && activeTransport === "websocket") {
+            const activeSession = sessionRef.current;
+            if (activeSession && !closingRef.current && !isMutedRef.current) {
+              const pcm16 = downsampleTo16kInt16(
+                data.samples,
+                data.sampleRate || wCtx.sampleRate,
+              );
+              const b64 = int16ToBase64(pcm16);
+              void activeSession
+                .send({ event_type: "input.audio.append", data: b64 })
+                .catch(() => {});
+            }
+            return;
+          }
+
+          if (data.type !== "stats") return;
 
           if (data.suppressed) {
             setBackgroundSuppressed(true);
@@ -908,61 +1000,87 @@ export function useVoiceAgent({
         voice: payload.voice || "Fola",
       });
 
-      const audioElement = audioElRef.current;
-      if (!audioElement) {
-        throw new Error("Audio output element is not ready.");
-      }
-
-      const transport = new InteractionWebRTCTransport({
-        mediaStream: outboundStream,
-        audioElement,
-        onPeerConnection: (pc) => {
-          pc.addEventListener("track", (evt) => {
-            if (evt.track.kind !== "audio") return;
-            const remoteStream =
-              evt.streams && evt.streams[0]
-                ? evt.streams[0]
-                : new MediaStream([evt.track]);
-            attachRemoteAudioPipeline(remoteStream);
-            // Keep <audio> element playing (muted in webaudio mode to pump RTP packets
-            // without double-echo; unmuted in native element mode).
-            queueMicrotask(() => {
-              const el = audioElement as AudioElementWithSink;
-              if (playbackModeRef.current === "webaudio") {
-                el.muted = true;
-                el.play().catch(() => {});
-              } else {
-                el.muted = false;
-                el.volume = 1;
-                el.play()
-                  .then(() => setAudioBlocked(false))
-                  .catch((playErr) => {
-                    console.warn("[useVoiceAgent] Audio autoplay blocked:", playErr);
-                    setAudioBlocked(true);
-                  });
-              }
-              setAudioDiagnostics((prev) => ({
-                ...prev,
-                audioElPaused: el.paused,
-                audioElMuted: el.muted,
-                ctxState: remoteAudioCtxRef.current?.state ?? prev.ctxState,
-              }));
-            });
-          });
-        },
-      });
-      transportRef.current = transport;
-
       const clientAi = new GoogleGenAI({
         apiKey: payload.authToken,
         apiVersion: "v1beta",
       });
 
-      const session = await clientAi.interactions.connect(
-        payload.interactionId,
-        { transport, api_version: "v1beta" },
-        { timeout_ms: 30_000 },
-      );
+      let session: LiveSessionHandle;
+
+      if (activeTransport === "websocket") {
+        // Default Chrome-safe transport: WSS /v1beta/interactions/live?auth_token=...
+        // Streams 16 kHz PCM up and 24 kHz PCM down straight into AudioContext.
+        session = await clientAi.interactions.connect(
+          payload.interactionId,
+          { transport: "websocket", api_version: "v1beta" },
+          { timeout_ms: 30_000 },
+        );
+      } else {
+        const audioElement = audioElRef.current;
+        if (!audioElement) {
+          throw new Error("Audio output element is not ready.");
+        }
+
+        const transport = new InteractionWebRTCTransport({
+          mediaStream: outboundStream,
+          audioElement,
+          onPeerConnection: (pc) => {
+            pc.addEventListener("track", (evt) => {
+              if (evt.track.kind !== "audio") return;
+              const remoteStream =
+                evt.streams && evt.streams[0]
+                  ? evt.streams[0]
+                  : new MediaStream([evt.track]);
+              const track = remoteStream.getAudioTracks()[0];
+
+              // In default WebRTC <audio> element mode, do NOT tap remoteStream via
+              // createMediaStreamSource — Chrome can silence the <audio> element!
+              if (playbackModeRef.current === "webaudio") {
+                attachRemoteAudioPipeline(remoteStream);
+              } else {
+                setRemoteAudioConnected(true);
+                setAudioDiagnostics((prev) => ({
+                  ...prev,
+                  transportMode: "webrtc",
+                  trackState: track?.readyState ?? "unknown",
+                  trackMuted: track ? track.muted : null,
+                  remoteTrackCount: remoteStream.getAudioTracks().length,
+                }));
+              }
+
+              queueMicrotask(() => {
+                const el = audioElement as AudioElementWithSink;
+                if (playbackModeRef.current === "webaudio") {
+                  el.muted = true;
+                  el.play().catch(() => {});
+                } else {
+                  el.muted = false;
+                  el.volume = 1;
+                  el.play()
+                    .then(() => setAudioBlocked(false))
+                    .catch((playErr) => {
+                      console.warn("[useVoiceAgent] Audio autoplay blocked:", playErr);
+                      setAudioBlocked(true);
+                    });
+                }
+                setAudioDiagnostics((prev) => ({
+                  ...prev,
+                  audioElPaused: el.paused,
+                  audioElMuted: el.muted,
+                }));
+              });
+            });
+          },
+        });
+        transportRef.current = transport;
+
+        session = await clientAi.interactions.connect(
+          payload.interactionId,
+          { transport, api_version: "v1beta" },
+          { timeout_ms: 30_000 },
+        );
+      }
+
       sessionRef.current = session;
       setPhase("listening");
 
@@ -1201,6 +1319,11 @@ export function useVoiceAgent({
 
   const resumeAudio = useCallback(async () => {
     try {
+      if (transportModeRef.current === "websocket" && pcmPlayerRef.current) {
+        await pcmPlayerRef.current.resume();
+        setAudioBlocked(false);
+        return;
+      }
       if (remoteAudioCtxRef.current?.state === "suspended") {
         await remoteAudioCtxRef.current.resume();
       }
@@ -1216,6 +1339,9 @@ export function useVoiceAgent({
     (deviceId: string) => {
       selectedOutputIdRef.current = deviceId;
       setSelectedOutputId(deviceId);
+      if (pcmPlayerRef.current) {
+        void pcmPlayerRef.current.setSink(deviceId);
+      }
       void applyPlaybackRouting(playbackModeRef.current, deviceId);
     },
     [applyPlaybackRouting],
@@ -1246,8 +1372,14 @@ export function useVoiceAgent({
     speakerLevel,
     remoteAudioConnected,
     audioBlocked,
-    audioDiagnostics: { ...audioDiagnostics, playbackMode },
+    audioDiagnostics: {
+      ...audioDiagnostics,
+      transportMode,
+      pcmPacketsPlayed,
+      playbackMode,
+    },
     selectedOutputId,
+    transportMode,
     focusLevel,
     autoCutSeconds,
     lockedBaselineRms,
@@ -1264,6 +1396,7 @@ export function useVoiceAgent({
     toggleMute,
     resumeAudio,
     setSelectedOutputId: handleSelectOutputId,
+    setTransportMode: handleSetTransportMode,
     setPlaybackMode: handleTogglePlaybackMode,
     setFocusLevel: handleSetFocusLevel,
     setAutoCutSeconds: handleSetAutoCutSeconds,

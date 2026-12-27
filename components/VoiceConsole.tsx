@@ -58,6 +58,7 @@ interface VoiceConsoleProps {
   onToggleMute: () => void;
   onResumeAudio: () => void;
   onSelectOutputId: (deviceId: string) => void;
+  onToggleTransportMode: (mode: "websocket" | "webrtc") => void;
   onTogglePlaybackMode: (mode: "webaudio" | "element") => void;
   onSetFocusLevel: (level: FocusLevel) => void;
   onSetAutoCutSeconds: (seconds: AutoCutSeconds) => void;
@@ -146,6 +147,7 @@ export function VoiceConsole({
   onToggleMute,
   onResumeAudio,
   onSelectOutputId,
+  onToggleTransportMode,
   onTogglePlaybackMode,
   onSetFocusLevel,
   onSetAutoCutSeconds,
@@ -471,6 +473,7 @@ export function VoiceConsole({
         selectedOutputId={selectedOutputId}
         lockedBaselineRms={lockedBaselineRms}
         onSelectOutputId={onSelectOutputId}
+        onToggleTransportMode={onToggleTransportMode}
         onTogglePlaybackMode={onTogglePlaybackMode}
         onLockVoiceBaseline={onLockVoiceBaseline}
       />

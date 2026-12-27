@@ -30,6 +30,10 @@ class SpeakerFocusProcessor extends AudioWorkletProcessor {
     this.lastRms = 0;
     this.lastSuppressed = false;
     this.lastIsSpeech = false;
+    this.emitPcm = false;
+    this.pcmTargetSamples = Math.round(sampleRate * 0.064);
+    this.pcmBuffer = new Float32Array(this.pcmTargetSamples);
+    this.pcmOffset = 0;
 
     this.port.onmessage = (event) => {
       const msg = event.data;
@@ -37,6 +41,7 @@ class SpeakerFocusProcessor extends AudioWorkletProcessor {
 
       if (msg.type === "config") {
         this.enabled = Boolean(msg.enabled);
+        if (typeof msg.emitPcm === "boolean") this.emitPcm = msg.emitPcm;
         if (typeof msg.thresholdRatio === "number") this.thresholdRatio = msg.thresholdRatio;
         if (typeof msg.minFloorRms === "number") this.minFloorRms = msg.minFloorRms;
         if (typeof msg.attenuationGain === "number") this.attenuationGain = msg.attenuationGain;
@@ -138,6 +143,27 @@ class SpeakerFocusProcessor extends AudioWorkletProcessor {
     // Mirror mono processed output to extra output channels if present.
     for (let ch = 1; ch < output.length; ch++) {
       output[ch].set(outChannel);
+    }
+
+    // Optional zero-copy ~64 ms PCM emission for WebSocket transport mode.
+    if (this.emitPcm) {
+      let readIdx = 0;
+      while (readIdx < len) {
+        const space = this.pcmTargetSamples - this.pcmOffset;
+        const copyCount = Math.min(space, len - readIdx);
+        this.pcmBuffer.set(outChannel.subarray(readIdx, readIdx + copyCount), this.pcmOffset);
+        this.pcmOffset += copyCount;
+        readIdx += copyCount;
+
+        if (this.pcmOffset >= this.pcmTargetSamples) {
+          const chunk = this.pcmBuffer.slice(0);
+          this.port.postMessage(
+            { type: "pcm", samples: chunk, sampleRate },
+            [chunk.buffer],
+          );
+          this.pcmOffset = 0;
+        }
+      }
     }
 
     // Post lightweight telemetry every ~30 blocks (~80 ms at 48 kHz).
