@@ -337,6 +337,24 @@ export function AudioCheckPanel({
               {isActive ? (
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted pt-0.5 border-t border-line/60">
                   <span>ctx: <strong className="text-ink">{diagnostics.ctxState}</strong></span>
+                  <span>
+                    el:{" "}
+                    <strong className="text-ink">
+                      {diagnostics.audioElPaused === null
+                        ? "—"
+                        : diagnostics.audioElPaused
+                          ? "paused"
+                          : "playing"}
+                    </strong>
+                  </span>
+                  <span>
+                    elMuted:{" "}
+                    <strong className="text-ink">
+                      {diagnostics.audioElMuted === null
+                        ? "—"
+                        : String(diagnostics.audioElMuted)}
+                    </strong>
+                  </span>
                   <span>tracks: <strong className="text-ink">{diagnostics.remoteTrackCount}</strong></span>
                   <span>track: <strong className="text-ink">{diagnostics.trackState}</strong></span>
                   <span>

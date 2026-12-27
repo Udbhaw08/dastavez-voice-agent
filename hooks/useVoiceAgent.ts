@@ -80,7 +80,7 @@ export function useVoiceAgent({
   const [remoteAudioConnected, setRemoteAudioConnected] = useState(false);
   const [speakerLevel, setSpeakerLevel] = useState(0);
   const [selectedOutputId, setSelectedOutputId] = useState("");
-  const [playbackMode, setPlaybackMode] = useState<"webaudio" | "element">("webaudio");
+  const [playbackMode, setPlaybackMode] = useState<"webaudio" | "element">("element");
   const [audioDiagnostics, setAudioDiagnostics] = useState<LiveAudioDiagnostics>({
     ctxState: "idle",
     trackState: "none",
@@ -88,7 +88,7 @@ export function useVoiceAgent({
     remoteTrackCount: 0,
     audioElPaused: null,
     audioElMuted: null,
-    playbackMode: "webaudio",
+    playbackMode: "element",
   });
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [toolLogs, setToolLogs] = useState<ToolLogEntry[]>([]);
@@ -110,7 +110,7 @@ export function useVoiceAgent({
   const remoteGainRef = useRef<GainNode | null>(null);
   const remoteRafRef = useRef<number | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
-  const playbackModeRef = useRef<"webaudio" | "element">("webaudio");
+  const playbackModeRef = useRef<"webaudio" | "element">("element");
   const selectedOutputIdRef = useRef("");
   const closingRef = useRef(false);
   const reconnectAttemptsRef = useRef(0);
@@ -219,15 +219,20 @@ export function useVoiceAgent({
       const gain = remoteGainRef.current;
       const ctx = remoteAudioCtxRef.current;
 
-      if (ctx && typeof ctx.setSinkId === "function") {
-        await ctx.setSinkId(sinkId || "").catch(() => {});
-      }
-      if (el && typeof el.setSinkId === "function") {
-        await el.setSinkId(sinkId || "").catch(() => {});
+      // IMPORTANT: Never call setSinkId("") when no explicit device is chosen —
+      // calling setSinkId with an empty string on an active WebRTC graph can
+      // orphan/silence the audio output sink in Chrome.
+      if (sinkId) {
+        if (ctx && typeof ctx.setSinkId === "function") {
+          await ctx.setSinkId(sinkId).catch(() => {});
+        }
+        if (el && typeof el.setSinkId === "function") {
+          await el.setSinkId(sinkId).catch(() => {});
+        }
       }
 
       if (mode === "webaudio") {
-        // Web Audio outputs straight to the OS multimedia speaker (same as YouTube/notifications).
+        // Web Audio outputs straight to the OS multimedia speaker.
         // Keep the <audio> element muted so Chrome pumps WebRTC RTP frames without double-echo.
         if (gain) gain.gain.value = 1;
         if (el) {
@@ -235,17 +240,24 @@ export function useVoiceAgent({
           el.play().catch(() => {});
         }
         if (ctx && ctx.state === "suspended") {
-          ctx.resume().catch(() => setAudioBlocked(true));
+          ctx
+            .resume()
+            .then(() => setAudioBlocked(false))
+            .catch(() => setAudioBlocked(true));
         }
       } else {
-        // Native <audio> playback path (mute Web Audio gain to avoid double-echo).
+        // Native <audio> playback path (default, most reliable across Chrome/Brave/Safari/Mobile).
+        // Keep Web Audio gain at 0 so the analyser still drives the SPK meter without double-echo.
         if (gain) gain.gain.value = 0;
         if (el) {
           el.muted = false;
           el.volume = 1;
           el.play()
             .then(() => setAudioBlocked(false))
-            .catch(() => setAudioBlocked(true));
+            .catch((err) => {
+              console.warn("[useVoiceAgent] <audio>.play() blocked:", err);
+              setAudioBlocked(true);
+            });
         }
       }
 
@@ -284,6 +296,10 @@ export function useVoiceAgent({
           remoteAudioCtxRef.current = ctx;
         }
 
+        // Only update speaker meter via analyser; in default "element" mode, native
+        // <audio> plays Gemini's voice directly with zero setSinkId/WebAudio races.
+        // Keep the node graph connected with gain=0 in "element" mode so users can
+        // toggle between Web Audio and <audio> live mid-call without double-echo.
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
@@ -298,10 +314,11 @@ export function useVoiceAgent({
         remoteGainRef.current = gain;
 
         if (ctx.state === "suspended") {
-          ctx
-            .resume()
-            .then(() => setAudioBlocked(false))
-            .catch(() => setAudioBlocked(true));
+          ctx.resume().catch(() => {
+            if (playbackModeRef.current === "webaudio") {
+              setAudioBlocked(true);
+            }
+          });
         }
 
         void applyPlaybackRouting(playbackModeRef.current, selectedOutputIdRef.current);
