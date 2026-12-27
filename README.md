@@ -64,47 +64,66 @@ npm run build  # Type-checks and builds production Next.js bundle
 
 | File | Responsibility |
 | :--- | :--- |
-| `app/api/session/route.ts` | Server-only route that creates the `gemini-live-1` interaction (`store: false`) and returns an interaction-scoped ephemeral `auth_token`. |
-| `lib/agentConfig.ts` | System prompt, Hinglish/Hindi/English directives, starter scenarios, and the 4 tool JSON Schemas (`update_case_details`, `add_timeline_event`, `record_evidence_item`, `draft_final_packet`). |
+| `app/api/session/route.ts` | Server-only route that creates the `gemini-live-1` interaction (`store: false`, `audio_config` VAD sensitivity & silence duration) and returns an interaction-scoped ephemeral `auth_token`. |
+| `app/api/export-pdf/route.ts` | Server-side LaTeX → PDF route (uses local `tectonic` binary when `TECTONIC_PATH` is set; gracefully falls back to `.tex` / `Print View` on Vercel serverless). |
+| `lib/agentConfig.ts` | System prompt (with primary-speaker focus guardrail), Hinglish/Hindi/English directives, starter scenarios, and the 4 tool JSON Schemas (`update_case_details`, `add_timeline_event`, `record_evidence_item`, `draft_final_packet`). |
+| `lib/audioProcessing.ts` | Pure, unit-tested DSP gate thresholds (`Off / Balanced / Strict`) and 5-second silence auto-cut evaluator. |
+| `public/worklets/speaker-focus-processor.js` | Off-main-thread `AudioWorkletProcessor` near-field RMS gate that smoothly attenuates softer far-field background voices before WebRTC transmission. |
 | `lib/packetReducer.ts` | Defensive, pure state machine for all 4 tool calls, deduplication, `missing_fields`, and completeness scoring. |
-| `hooks/useVoiceAgent.ts` | Full WebRTC lifecycle, mic level meter, transcript upsert, barge-in handling, reconnection guard, and tool-call roundtrip. |
-| `components/VoiceConsole.tsx` | Left pane: voice orb, mic meter, Mute / Finish & Draft / End controls, transcript, collapsible live tool-call trace. |
-| `components/PacketPanel.tsx` | Right pane: inline-editable facts, timeline, toggleable evidence checklist, Email / WhatsApp / Next Step tabs, export buttons. |
-| `lib/exporters.ts` | Pure builders for Markdown, escaped Printable HTML (Print → PDF), `mailto:`, and `wa.me` links. |
+| `hooks/useVoiceAgent.ts` | Full WebRTC lifecycle, `AudioWorklet` focus pipeline, 5s silence auto-cut timer, mic/speaker meters, transcript deduplication, barge-in handling, reconnection guard, and tool-call roundtrip. |
+| `components/VoiceConsole.tsx` | Left pane: voice orb, **Voice Focus** & **Auto-Reply (3s/5s)** controls, live filtering & countdown badges, transcript, collapsible live tool-call trace. |
+| `components/AudioCheckPanel.tsx` | Built-in **Mic & Speaker Check** (zero API quota): chime test, mic test, **Lock My Voice (2s)** baseline capture, speaker output selector, live playback diagnostics. |
+| `components/PacketPanel.tsx` | Right pane: inline-editable facts, timeline, toggleable evidence checklist, Email / WhatsApp / Next Step tabs, export bar (`.md`, `.tex`, `PDF (LaTeX)`, `Print View`, `mailto:`, `wa.me`). |
+| `lib/exporters.ts` | Pure builders for Markdown, LaTeX (`.tex`), HTML-escaped Printable View, `mailto:`, and `wa.me` links. |
 
 ---
 
-## 5. Deliberate Trade-Offs (What I Left Out on Purpose)
+## 5. New Features (Added Directly From Friend Testing)
 
+1. **Primary-Speaker Focus Mode (Background Voice Suppression):**
+   - When my friend tested Dastavez, his father was talking nearby and that background voice leaked into the transcript.
+   - Implemented a **free, zero-dependency 3-layer browser pipeline**:
+     - Disables `autoGainControl` when Focus is ON so Chrome doesn't boost distant voices up to match the user.
+     - Runs an off-main-thread **`AudioWorkletNode`** (`public/worklets/speaker-focus-processor.js`) with an adaptive near-field RMS gate (`Off` / **`Balanced -22 dB`** / `Strict -30 dB`) and optional 2-second **Lock My Voice** calibration.
+     - Configures `gemini-live-1` with **`start_of_speech_sensitivity: "low"`** and a system-prompt instruction to ignore side chatter.
+   - Shows a live **"Filtering background voice"** badge when attenuation kicks in.
+2. **5-Second Silence Auto-Cut (Automatic Turn Commit):**
+   - Users wanted the agent to reliably stop listening and reply after a short pause without needing to tap a button.
+   - Combines **native `audio_config.silence_duration_ms: 5000`** (`Off` / `3s` / **`5s`**) with a visible live countdown chip (**`Sending turn in 4s… 3s…`**) and a client-side safety commit (`mode: "immediate"`) if ambient room noise keeps server VAD open.
+3. **LaTeX PDF Export (`.tex` + Tectonic) & Built-in Mic/Speaker Check:**
+   - Added real LaTeX generation (`lib/exporters.ts`) with server-side Tectonic compilation (`POST /api/export-pdf`), `.tex` download, and a zero-quota **Mic & Speaker Check** panel showing live `<audio>` playback state (`el: playing`, `elMuted: false`, `ctx: running`).
+
+---
+
+## 6. Deliberate Trade-Offs (What I Left Out on Purpose)
+
+- **No paid/heavy neural voiceprint SDK (Krisp / DeepFilterNet3):** Free browser DSP (`autoGainControl: false` + `AudioWorklet` near-field gate + low VAD sensitivity) loads instantaneously with zero extra MB and works great when background speakers are farther from the mic. True separation of two *equally loud overlapping voices at the same distance* requires commercial/heavy ML models — deliberately left out of this 4–6 hour build.
 - **No database or login:** Drafts persist only in `localStorage`. Real testers can open the link and start speaking in 5 seconds, and a Wi-Fi hiccup doesn't wipe collected facts.
 - **No auto-sending email or WhatsApp API:** In a real money dispute, you *must* review names, dates, and rupee amounts before sending. `mailto:` and `wa.me` keep the human in the loop and avoid hallucinated-claim risk.
-- **No server PDF generator (`puppeteer`/`pdfkit`):** A clean print-optimized HTML window (`Print / Save as PDF`) works reliably cross-platform with zero heavy dependencies.
-- **No `gemini-live-duplex-1`:** Duplex 1 is preview-only, English-optimized, and limited to 5 RPD free. `gemini-live-1` is stable, handles Hinglish naturally, and offers 20 RPD free.
 - **No legal advice or statutory citations:** The system prompt explicitly forbids inventing IPC / Consumer Protection Act section numbers — it organizes *your* facts and points only to standard escalation channels.
+- **No `gemini-live-duplex-1`:** Duplex 1 is preview-only, English-optimized, and limited to 5 RPD free. `gemini-live-1` is stable, handles Hinglish naturally, and offers 20 RPD free.
 
 ---
 
-## 6. Real-Person Test Log *(Fill in after your tester tries it!)*
+## 7. Real-Person Test Log
 
-> Assignment requirement: **at least one person other than you must try it.**
+> Tested live by a **friend** on the deployed Vercel app (`https://dastavez-voice-agent.vercel.app`) without coaching.
 
-| Field | Tester 1 Notes |
-| :--- | :--- |
-| **Who tried it (no coaching)** | _e.g. Hostel roommate / sibling / friend_ |
-| **Scenario they brought** | _e.g. Damaged delivery / pending deposit / Wi-Fi bill_ |
-| **Language mixed** | _e.g. Hinglish_ |
-| **Did they get a usable draft?** | _Yes / Partial / No — why?_ |
-| **Moment of confusion or friction** | _What confused them in the UI or speech?_ |
-| **Fix made after their session** | _Specific code/prompt change you applied_ |
+| # | Issue / Feedback From Friend | Status & Fix Applied |
+| :--- | :--- | :--- |
+| **1** | **Silent agent audio in Chrome (worked in Brave):** On both Chrome locally and friend's Vercel test, the `SPK` bar moved but no voice came out. | **Fixed (`0345302`):** Defaulted `playbackMode` back to native unmuted `<audio>` (instead of `webaudio` muting `<audio>`), removed unconditional `setSinkId("")` calls that can orphan Chrome's default WebRTC sink, and added `el: playing/paused` + `elMuted` readouts. |
+| **2** | **Background voice captured (father talking nearby):** His father's voice in the same room leaked into the conversation while testing. | **Implemented:** 3-layer **Primary-Speaker Focus Mode** (`Off / Balanced / Strict`), `autoGainControl: false`, off-main-thread `AudioWorklet` near-field gate, optional **Lock My Voice (2s)** baseline, and `start_of_speech_sensitivity: "low"`. |
+| **3** | **Auto-cut & reply after 5s silence:** Wanted the agent to automatically commit the turn and reply after pausing for 5 seconds. | **Implemented:** Native `silence_duration_ms: 5000` + live visual countdown (`5s → 1s`) + client-side safety commit (`mode: "immediate"`). |
 
 ---
 
-## 7. Honest "What Broke" & Known Limitations
+## 8. Honest "What Broke" & Known Limitations
 
-Update this section with exact failures observed during your live mic runs:
-
-1. **Free-tier session cap (`20 RPD` / `5 RPM`):** Clicking Start Talking repeatedly during development burns the daily quota quickly. Added a local **Replay Sample (No Quota)** mode and capped automatic reconnects at 2 attempts.
-2. **Spoken Hinglish numbers need human verification:** Phrases like *"pandrah hazaar"* vs *"pachpan sau"* or *"15k"* can still be misparsed in noisy rooms. Added explicit Hindi-number prompt guidance *and* made the ₹ Amount input inline-editable right inside the packet panel.
-3. **Background noise / fan & VAD:** Hostel fans or street traffic can trigger premature barge-in (`output.interrupted`). Headphones help significantly; browser `echoCancellation` + `noiseSuppression` are enabled on `getUserMedia`.
-4. **Placeholder manual fields:** Details the user never mentions (like their own room number, UPI ID, or full name) stay as `[Your Name]` / `[Your UPI ID]` placeholders inside the email draft so the agent never fabricates personal data.
-5. **Corporate/hostel Wi-Fi firewalls & WebRTC:** Some restricted networks block UDP WebRTC media paths. If audio fails to connect, try switching to a mobile hotspot.
+1. **Chrome WebRTC silent audio (`setSinkId("")` & `webaudio` mode):** Originally worked on Brave while staying silent on Chrome. Fixed in `0345302` by removing unconditional `setSinkId("")` and defaulting to native `<audio>` playback.
+2. **Same-volume / same-distance overlapping speech:** Browser near-field gating reliably attenuates *quieter/distant* background voices (someone across the room), but **cannot** separate two people speaking at the exact same volume right into the same mic without a paid neural voiceprint SDK. Headphones with an inline mic help a lot.
+3. **Free-tier session cap (`20 RPD` / `5 RPM`):** Clicking Start Talking repeatedly during development burns the daily quota quickly. Added a local **Replay Sample (No Quota)** mode and capped automatic reconnects at 2 attempts.
+4. **Hinglish ASR script bias:** Passing `language: "hi-IN"` biased user transcripts into Devanagari even for English words; switched `"hinglish"` mode to `en-IN` so transcripts render cleanly in Roman script while still understanding Hindi.
+5. **Duplicate `transcript_id` bubbles:** Gemini Live occasionally emitted the same finalized sentence under two `transcript_id` values; added consecutive same-speaker text deduplication in `hooks/useVoiceAgent.ts`.
+6. **`window.open` + `noopener` broke Print View & LaTeX `\\[` quirk:** Passing `noopener` made `window.open()` return `null` in Chrome (fixed by setting `win.opener = null` after writing). In LaTeX export, `Sincerely,\\` followed by `[Your Name]` triggered `! Missing number` (fixed by emitting `\\{}`).
+7. **Local `tectonic.exe` not available on Vercel Linux serverless:** `PDF (LaTeX)` compiles real PDFs locally; on Vercel, users cleanly use **`.tex` download** or **`Print View` → Save as PDF**.
+8. **Spoken Hinglish numbers & placeholder fields:** Phrases like *"pandrah hazaar"* can still be misparsed in noisy rooms, so the ₹ Amount input stays inline-editable. Unknown personal fields remain `[Your Name]` / `[Your UPI ID]` placeholders so the agent never fabricates data.

@@ -26,8 +26,10 @@ interface AudioCheckPanelProps {
   speakerLevel: number;
   diagnostics: LiveAudioDiagnostics;
   selectedOutputId: string;
+  lockedBaselineRms: number;
   onSelectOutputId: (deviceId: string) => void;
   onTogglePlaybackMode: (mode: "webaudio" | "element") => void;
+  onLockVoiceBaseline: (rms: number) => void;
 }
 
 type AudioContextWithSink = AudioContext & {
@@ -40,12 +42,16 @@ export function AudioCheckPanel({
   speakerLevel,
   diagnostics,
   selectedOutputId,
+  lockedBaselineRms,
   onSelectOutputId,
   onTogglePlaybackMode,
+  onLockVoiceBaseline,
 }: AudioCheckPanelProps) {
   const [open, setOpen] = useState(true);
   const [speakerTestStatus, setSpeakerTestStatus] = useState<string | null>(null);
   const [micTestRunning, setMicTestRunning] = useState(false);
+  const [lockRunning, setLockRunning] = useState(false);
+  const [lockMessage, setLockMessage] = useState<string | null>(null);
   const [micTestLevel, setMicTestLevel] = useState(0);
   const [micTestPeak, setMicTestPeak] = useState(0);
   const [micTestLabel, setMicTestLabel] = useState<string | null>(null);
@@ -91,6 +97,7 @@ export function AudioCheckPanel({
       testStreamRef.current = null;
     }
     setMicTestRunning(false);
+    setLockRunning(false);
     setMicTestLevel(0);
   }, []);
 
@@ -191,6 +198,63 @@ export function AudioCheckPanel({
     }
   };
 
+  const lockMyVoice = async () => {
+    if (lockRunning || micTestRunning || isActive) return;
+    setMicTestError(null);
+    setLockMessage("Speak normally for 2 seconds...");
+    setLockRunning(true);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: false,
+        },
+      });
+      testStreamRef.current = stream;
+      const ctx = new AudioContext();
+      if (ctx.state === "suspended") await ctx.resume();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      testCtxRef.current = ctx;
+
+      const samples: number[] = [];
+      const buf = new Float32Array(analyser.fftSize);
+      const tick = () => {
+        analyser.getFloatTimeDomainData(buf);
+        let sumSq = 0;
+        for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i];
+        const rms = Math.sqrt(sumSq / buf.length);
+        if (rms > 0.01) samples.push(rms);
+        setMicTestLevel(Math.min(1, rms * 8));
+        testRafRef.current = requestAnimationFrame(tick);
+      };
+      testRafRef.current = requestAnimationFrame(tick);
+
+      testTimerRef.current = window.setTimeout(() => {
+        stopMicTest();
+        if (samples.length < 3) {
+          setLockMessage("Too quiet to lock — speak a bit closer to the mic and retry.");
+          return;
+        }
+        samples.sort((a, b) => a - b);
+        const medianRms = samples[Math.floor(samples.length * 0.65)];
+        onLockVoiceBaseline(medianRms);
+        setLockMessage(
+          `Voice baseline locked (RMS ${medianRms.toFixed(3)}). Softer background voices will be attenuated.`,
+        );
+      }, 2200);
+    } catch (err) {
+      stopMicTest();
+      setMicTestError(
+        err instanceof Error ? err.message : "Could not capture voice baseline.",
+      );
+    }
+  };
+
   const displayedMic = isActive ? micLevel : micTestLevel;
 
   return (
@@ -225,14 +289,34 @@ export function AudioCheckPanel({
             </button>
             <button
               type="button"
-              disabled={isActive}
+              disabled={isActive || lockRunning}
               onClick={startMicTest}
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper disabled:opacity-50 transition"
             >
               <Mic className="h-3.5 w-3.5 text-accent" />
               {micTestRunning ? "Stop Mic Test" : "Test Mic (5s)"}
             </button>
+            <button
+              type="button"
+              disabled={isActive || micTestRunning || lockRunning}
+              onClick={lockMyVoice}
+              title="Measures your normal speaking volume for 2 seconds so quieter background voices are attenuated"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accentSoft px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-50 transition"
+            >
+              {lockRunning
+                ? "Speak now (2s)..."
+                : lockedBaselineRms > 0
+                  ? "Re-lock My Voice"
+                  : "Lock My Voice (2s)"}
+            </button>
           </div>
+
+          {lockMessage ? (
+            <p className="text-[11px] text-accent flex items-start gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>{lockMessage}</span>
+            </p>
+          ) : null}
 
           {speakerTestStatus ? (
             <p className="text-[11px] text-muted flex items-start gap-1.5">

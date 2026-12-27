@@ -196,6 +196,7 @@ export function buildSystemInstruction(languageMode: LanguageMode): string {
     "LANGUAGE & VOICE RULES:",
     `- ${languageDirective}`,
     "- If speaking Hinglish, keep words natural and easy to follow; write drafts and email text in crisp English.",
+    "- Focus strictly on the primary speaker addressing you. Ignore quiet background chatter, side conversations clearly aimed at someone else in the room, or unrelated off-topic fragments.",
     "- Keep every spoken reply SHORT: 1 to 2 natural sentences max. No monologues, no bullet lists, no markdown.",
     "- Ask ONLY ONE clarifying question per turn — pick the single most important missing fact.",
     "- Sound like a grounded, supportive friend who is great at getting money/rights back — never robotic, never overly apologetic.",

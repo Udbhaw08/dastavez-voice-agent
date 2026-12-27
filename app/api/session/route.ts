@@ -5,6 +5,10 @@ import {
   LANGUAGE_OPTIONS,
   VOICE_AGENT_TOOLS,
 } from "@/lib/agentConfig";
+import {
+  resolveAutoCutSeconds,
+  resolveFocusLevel,
+} from "@/lib/audioProcessing";
 import type { LanguageMode } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -53,14 +57,24 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: { languageMode?: unknown } = {};
+  let body: {
+    languageMode?: unknown;
+    focusLevel?: unknown;
+    autoCutSeconds?: unknown;
+  } = {};
   try {
-    body = (await request.json()) as { languageMode?: unknown };
+    body = (await request.json()) as {
+      languageMode?: unknown;
+      focusLevel?: unknown;
+      autoCutSeconds?: unknown;
+    };
   } catch {
     body = {};
   }
 
   const languageMode = resolveLanguageMode(body.languageMode);
+  const focusLevel = resolveFocusLevel(body.focusLevel);
+  const autoCutSeconds = resolveAutoCutSeconds(body.autoCutSeconds);
   const langConfig =
     LANGUAGE_OPTIONS.find((opt) => opt.id === languageMode) ?? LANGUAGE_OPTIONS[0];
   const model = process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-live-1";
@@ -82,6 +96,16 @@ export async function POST(request: Request) {
         thinking_level: "low",
         // speech_config must be an array on Live Interactions API.
         speech_config: [{ voice, language: langConfig.speechLang }],
+        audio_config: {
+          vad_mode: "auto",
+          // Lower sensitivity helps ignore softer background chatter from people nearby.
+          start_of_speech_sensitivity: focusLevel === "off" ? "high" : "low",
+          end_of_speech_sensitivity: "low",
+          prefix_padding_ms: 200,
+          ...(autoCutSeconds > 0
+            ? { silence_duration_ms: autoCutSeconds * 1000 }
+            : {}),
+        },
       },
       api_version: "v1beta",
     });
@@ -102,6 +126,8 @@ export async function POST(request: Request) {
       model,
       voice,
       languageMode,
+      focusLevel,
+      autoCutSeconds,
     });
   } catch (err) {
     const mapped = getFriendlyError(err);

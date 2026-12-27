@@ -8,7 +8,9 @@ import {
   MicOff,
   Play,
   Square,
+  Shield,
   Terminal,
+  Timer,
   Volume2,
   Zap,
 } from "lucide-react";
@@ -18,6 +20,12 @@ import {
   type LiveAudioDiagnostics,
 } from "@/components/AudioCheckPanel";
 import { STARTER_SCENARIOS } from "@/lib/agentConfig";
+import {
+  AUTO_CUT_OPTIONS,
+  type AutoCutSeconds,
+  FOCUS_OPTIONS,
+  type FocusLevel,
+} from "@/lib/audioProcessing";
 import type {
   SessionPhase,
   SessionTelemetry,
@@ -35,6 +43,12 @@ interface VoiceConsoleProps {
   audioBlocked: boolean;
   audioDiagnostics: LiveAudioDiagnostics;
   selectedOutputId: string;
+  focusLevel: FocusLevel;
+  autoCutSeconds: AutoCutSeconds;
+  lockedBaselineRms: number;
+  backgroundSuppressed: boolean;
+  workletActive: boolean;
+  silenceRemainingSec: number | null;
   errorMessage: string | null;
   transcript: TranscriptLine[];
   toolLogs: ToolLogEntry[];
@@ -45,6 +59,9 @@ interface VoiceConsoleProps {
   onResumeAudio: () => void;
   onSelectOutputId: (deviceId: string) => void;
   onTogglePlaybackMode: (mode: "webaudio" | "element") => void;
+  onSetFocusLevel: (level: FocusLevel) => void;
+  onSetAutoCutSeconds: (seconds: AutoCutSeconds) => void;
+  onLockVoiceBaseline: (rms: number) => void;
   onDraftNow: () => void;
   onEnd: () => void;
   onRunSample: () => void;
@@ -114,6 +131,12 @@ export function VoiceConsole({
   audioBlocked,
   audioDiagnostics,
   selectedOutputId,
+  focusLevel,
+  autoCutSeconds,
+  lockedBaselineRms,
+  backgroundSuppressed,
+  workletActive,
+  silenceRemainingSec,
   errorMessage,
   transcript,
   toolLogs,
@@ -124,6 +147,9 @@ export function VoiceConsole({
   onResumeAudio,
   onSelectOutputId,
   onTogglePlaybackMode,
+  onSetFocusLevel,
+  onSetAutoCutSeconds,
+  onLockVoiceBaseline,
   onDraftNow,
   onEnd,
   onRunSample,
@@ -242,6 +268,74 @@ export function VoiceConsole({
             ) : null}
           </div>
         ) : null}
+
+        {/* Live Background Voice Suppression & 5s Auto-Cut Indicators */}
+        {isActive && (backgroundSuppressed || silenceRemainingSec !== null) ? (
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            {backgroundSuppressed ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-accentSoft px-2.5 py-1 text-[11px] font-medium text-accent">
+                <Shield className="h-3 w-3" />
+                Filtering background voice
+              </span>
+            ) : null}
+            {silenceRemainingSec !== null ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amberSoft px-2.5 py-1 text-[11px] font-medium text-amberInk font-mono">
+                <Timer className="h-3 w-3" />
+                Sending turn in {silenceRemainingSec}s...
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Voice Focus & Silence Auto-Cut Controls */}
+        <div className="mt-4 w-full rounded-xl border border-line bg-paper/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5">
+            <Shield className="h-3.5 w-3.5 text-accent" />
+            <span className="text-[11px] font-medium text-muted">Voice Focus:</span>
+            <div className="inline-flex rounded-lg border border-line bg-card p-0.5">
+              {FOCUS_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSetFocusLevel(opt.id)}
+                  title={opt.description}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                    focusLevel === opt.id
+                      ? "bg-accent text-white"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {isActive && focusLevel !== "off" && workletActive ? (
+              <span className="text-[10px] font-mono text-accent">ON</span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <Timer className="h-3.5 w-3.5 text-amberInk" />
+            <span className="text-[11px] font-medium text-muted">Auto-Reply:</span>
+            <div className="inline-flex rounded-lg border border-line bg-card p-0.5">
+              {AUTO_CUT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.seconds}
+                  type="button"
+                  onClick={() => onSetAutoCutSeconds(opt.seconds)}
+                  disabled={isActive}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                    autoCutSeconds === opt.seconds
+                      ? "bg-ink text-white"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
 
         {/* Action Buttons */}
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -375,8 +469,10 @@ export function VoiceConsole({
         speakerLevel={speakerLevel}
         diagnostics={audioDiagnostics}
         selectedOutputId={selectedOutputId}
+        lockedBaselineRms={lockedBaselineRms}
         onSelectOutputId={onSelectOutputId}
         onTogglePlaybackMode={onTogglePlaybackMode}
+        onLockVoiceBaseline={onLockVoiceBaseline}
       />
 
       {/* Collapsible Live Agent Tool Trace (for live walkthrough!) */}

@@ -4,6 +4,12 @@ import { GoogleGenAI, InteractionWebRTCTransport } from "@google/genai";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveAudioDiagnostics } from "@/components/AudioCheckPanel";
 import {
+  type AutoCutSeconds,
+  evaluateSilenceCountdown,
+  FOCUS_PRESETS,
+  type FocusLevel,
+} from "@/lib/audioProcessing";
+import {
   createToolLogEntry,
   executeToolCall,
 } from "@/lib/packetReducer";
@@ -81,6 +87,12 @@ export function useVoiceAgent({
   const [speakerLevel, setSpeakerLevel] = useState(0);
   const [selectedOutputId, setSelectedOutputId] = useState("");
   const [playbackMode, setPlaybackMode] = useState<"webaudio" | "element">("element");
+  const [focusLevel, setFocusLevel] = useState<FocusLevel>("balanced");
+  const [autoCutSeconds, setAutoCutSeconds] = useState<AutoCutSeconds>(5);
+  const [lockedBaselineRms, setLockedBaselineRms] = useState<number>(0);
+  const [backgroundSuppressed, setBackgroundSuppressed] = useState(false);
+  const [workletActive, setWorkletActive] = useState(false);
+  const [silenceRemainingSec, setSilenceRemainingSec] = useState<number | null>(null);
   const [audioDiagnostics, setAudioDiagnostics] = useState<LiveAudioDiagnostics>({
     ctxState: "idle",
     trackState: "none",
@@ -102,6 +114,19 @@ export function useVoiceAgent({
   const sessionRef = useRef<LiveSessionHandle | null>(null);
   const transportRef = useRef<InteractionWebRTCTransport | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const rawMicStreamRef = useRef<MediaStream | null>(null);
+  const workletCtxRef = useRef<AudioContext | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const focusLevelRef = useRef<FocusLevel>("balanced");
+  const autoCutSecondsRef = useRef<AutoCutSeconds>(5);
+  const lockedBaselineRef = useRef<number>(0);
+  const isMutedRef = useRef(false);
+  const phaseRef = useRef<SessionPhase>("idle");
+  const turnHasSpeechRef = useRef(false);
+  const speechStreakStartRef = useRef<number | null>(null);
+  const lastSpeechAtRef = useRef<number | null>(null);
+  const turnCommittedRef = useRef(false);
+  const suppressedDecayTimerRef = useRef<number | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -123,7 +148,71 @@ export function useVoiceAgent({
     packetRef.current = packet;
   }, [packet]);
 
-  // Keep live duration ticking while connected
+  useEffect(() => {
+    phaseRef.current = phase;
+    if (phase === "thinking" || phase === "speaking") {
+      // Agent started responding — reset turn silence tracker.
+      turnHasSpeechRef.current = false;
+      speechStreakStartRef.current = null;
+      lastSpeechAtRef.current = null;
+      turnCommittedRef.current = false;
+      setSilenceRemainingSec(null);
+    }
+  }, [phase]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+    if (isMuted) {
+      setSilenceRemainingSec(null);
+    }
+  }, [isMuted]);
+
+  const sendWorkletConfig = useCallback((level: FocusLevel) => {
+    const node = workletNodeRef.current;
+    if (!node) return;
+    const preset = FOCUS_PRESETS[level];
+    node.port.postMessage({
+      type: "config",
+      enabled: level !== "off",
+      thresholdRatio: preset.thresholdRatio,
+      minFloorRms: preset.minFloorRms,
+      attenuationGain: preset.attenuationGain,
+      attackMs: preset.attackMs,
+      releaseMs: preset.releaseMs,
+      noiseMarginMultiplier: preset.noiseMarginMultiplier,
+    });
+  }, []);
+
+  const handleSetFocusLevel = useCallback(
+    (level: FocusLevel) => {
+      focusLevelRef.current = level;
+      setFocusLevel(level);
+      sendWorkletConfig(level);
+    },
+    [sendWorkletConfig],
+  );
+
+  const handleSetAutoCutSeconds = useCallback((seconds: AutoCutSeconds) => {
+    autoCutSecondsRef.current = seconds;
+    setAutoCutSeconds(seconds);
+    if (seconds === 0) {
+      setSilenceRemainingSec(null);
+    }
+  }, []);
+
+  const handleLockVoiceBaseline = useCallback((rms: number) => {
+    const clean = Number.isFinite(rms) && rms > 0 ? Math.min(0.6, rms) : 0;
+    lockedBaselineRef.current = clean;
+    setLockedBaselineRms(clean);
+    if (workletNodeRef.current) {
+      workletNodeRef.current.port.postMessage({
+        type: "baseline",
+        rms: clean,
+      });
+    }
+  }, []);
+
+  // Keep live duration ticking + evaluate 5s silence auto-cut while listening.
   useEffect(() => {
     if (
       !telemetry.startedAt ||
@@ -131,16 +220,53 @@ export function useVoiceAgent({
       phase === "ended" ||
       phase === "error"
     ) {
+      setSilenceRemainingSec(null);
       return;
     }
     const timer = window.setInterval(() => {
+      const now = Date.now();
       setTelemetry((prev) => ({
         ...prev,
         durationSeconds: prev.startedAt
-          ? Math.max(0, Math.round((Date.now() - prev.startedAt) / 1000))
+          ? Math.max(0, Math.round((now - prev.startedAt) / 1000))
           : 0,
       }));
-    }, 1000);
+
+      const ev = evaluateSilenceCountdown({
+        autoCutSeconds: autoCutSecondsRef.current,
+        turnHasSpeech: turnHasSpeechRef.current,
+        lastSpeechAtMs: lastSpeechAtRef.current,
+        nowMs: now,
+        alreadyCommitted: turnCommittedRef.current,
+        isAgentBusy:
+          isMutedRef.current ||
+          phaseRef.current !== "listening",
+      });
+
+      setSilenceRemainingSec(ev.remainingSec === 0 ? null : ev.remainingSec);
+
+      if (ev.shouldCommit && sessionRef.current && !closingRef.current) {
+        turnCommittedRef.current = true;
+        setSilenceRemainingSec(null);
+        setPhase("thinking");
+        // Safety commit: if Gemini's server-side VAD hasn't started replying after
+        // the full silence window (e.g. room hum kept VAD open), nudge it cleanly.
+        sessionRef.current
+          .send({
+            event_type: "input",
+            content: [
+              {
+                type: "text",
+                text: "I paused for a few seconds and finished speaking my turn. Please respond briefly and naturally to what I just said.",
+              },
+            ],
+            mode: "immediate",
+          })
+          .catch((err) => {
+            console.warn("[useVoiceAgent] Silence auto-cut commit failed:", err);
+          });
+      }
+    }, 250);
     return () => window.clearInterval(timer);
   }, [telemetry.startedAt, phase]);
 
@@ -353,6 +479,34 @@ export function useVoiceAgent({
   const stopTracks = useCallback(() => {
     stopMeter();
     stopRemoteMeter();
+    if (suppressedDecayTimerRef.current !== null) {
+      window.clearTimeout(suppressedDecayTimerRef.current);
+      suppressedDecayTimerRef.current = null;
+    }
+    try {
+      workletNodeRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
+    workletNodeRef.current = null;
+    if (workletCtxRef.current) {
+      workletCtxRef.current.close().catch(() => {});
+      workletCtxRef.current = null;
+    }
+    setWorkletActive(false);
+    setBackgroundSuppressed(false);
+    setSilenceRemainingSec(null);
+    turnHasSpeechRef.current = false;
+    speechStreakStartRef.current = null;
+    lastSpeechAtRef.current = null;
+    turnCommittedRef.current = false;
+
+    if (rawMicStreamRef.current) {
+      for (const track of rawMicStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      rawMicStreamRef.current = null;
+    }
     if (mediaStreamRef.current) {
       for (const track of mediaStreamRef.current.getTracks()) {
         track.stop();
@@ -636,13 +790,15 @@ export function useVoiceAgent({
       audioElRef.current.volume = 1;
     }
 
-    let stream: MediaStream;
+    let rawStream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      rawStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          // Disable AGC when Primary-Speaker Focus is active so distant background
+          // voices are NOT boosted up to match the primary speaker's loudness.
+          autoGainControl: focusLevelRef.current === "off",
         },
       });
     } catch (err) {
@@ -651,14 +807,89 @@ export function useVoiceAgent({
       return;
     }
 
-    mediaStreamRef.current = stream;
-    startMeter(stream);
+    rawMicStreamRef.current = rawStream;
+
+    // Route mic through our off-main-thread Primary-Speaker Focus AudioWorklet.
+    // Falls back seamlessly to rawStream if AudioWorklet is unavailable.
+    let outboundStream: MediaStream = rawStream;
+    try {
+      if (typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined") {
+        const wCtx = new AudioContext();
+        await wCtx.audioWorklet.addModule("/worklets/speaker-focus-processor.js");
+        if (wCtx.state === "suspended") {
+          await wCtx.resume().catch(() => {});
+        }
+        const source = wCtx.createMediaStreamSource(rawStream);
+        const node = new AudioWorkletNode(wCtx, "speaker-focus-processor");
+        const dest = wCtx.createMediaStreamDestination();
+        source.connect(node);
+        node.connect(dest);
+
+        workletCtxRef.current = wCtx;
+        workletNodeRef.current = node;
+        sendWorkletConfig(focusLevelRef.current);
+        if (lockedBaselineRef.current > 0) {
+          node.port.postMessage({
+            type: "baseline",
+            rms: lockedBaselineRef.current,
+          });
+        }
+
+        node.port.onmessage = (evt) => {
+          const data = evt.data as {
+            type?: string;
+            isSpeech?: boolean;
+            suppressed?: boolean;
+          };
+          if (!data || data.type !== "stats") return;
+
+          if (data.suppressed) {
+            setBackgroundSuppressed(true);
+            if (suppressedDecayTimerRef.current !== null) {
+              window.clearTimeout(suppressedDecayTimerRef.current);
+            }
+            suppressedDecayTimerRef.current = window.setTimeout(() => {
+              setBackgroundSuppressed(false);
+            }, 650);
+          }
+
+          if (phaseRef.current === "listening" && !isMutedRef.current) {
+            const now = Date.now();
+            if (data.isSpeech) {
+              lastSpeechAtRef.current = now;
+              turnCommittedRef.current = false;
+              if (speechStreakStartRef.current === null) {
+                speechStreakStartRef.current = now;
+              } else if (now - speechStreakStartRef.current >= 250) {
+                turnHasSpeechRef.current = true;
+              }
+            } else {
+              speechStreakStartRef.current = null;
+            }
+          }
+        };
+
+        outboundStream = dest.stream;
+        setWorkletActive(true);
+      }
+    } catch (workletErr) {
+      console.warn("[useVoiceAgent] AudioWorklet focus gate unavailable, using raw mic:", workletErr);
+      setWorkletActive(false);
+      outboundStream = rawStream;
+    }
+
+    mediaStreamRef.current = outboundStream;
+    startMeter(outboundStream);
 
     try {
       const res = await fetch("/api/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ languageMode }),
+        body: JSON.stringify({
+          languageMode,
+          focusLevel: focusLevelRef.current,
+          autoCutSeconds: autoCutSecondsRef.current,
+        }),
       });
       const payload = (await res.json()) as {
         interactionId?: string;
@@ -683,7 +914,7 @@ export function useVoiceAgent({
       }
 
       const transport = new InteractionWebRTCTransport({
-        mediaStream: stream,
+        mediaStream: outboundStream,
         audioElement,
         onPeerConnection: (pc) => {
           pc.addEventListener("track", (evt) => {
@@ -757,7 +988,7 @@ export function useVoiceAgent({
       setPhase("error");
       setTelemetry((prev) => ({ ...prev, errors: prev.errors + 1 }));
     }
-  }, [attachRemoteAudioPipeline, languageMode, phase, runEventLoop, startMeter, stopTracks]);
+  }, [attachRemoteAudioPipeline, languageMode, phase, runEventLoop, sendWorkletConfig, startMeter, stopTracks]);
 
   const toggleMute = useCallback(() => {
     const nextMuted = !isMuted;
@@ -1017,6 +1248,12 @@ export function useVoiceAgent({
     audioBlocked,
     audioDiagnostics: { ...audioDiagnostics, playbackMode },
     selectedOutputId,
+    focusLevel,
+    autoCutSeconds,
+    lockedBaselineRms,
+    backgroundSuppressed,
+    workletActive,
+    silenceRemainingSec,
     errorMessage,
     transcript,
     toolLogs,
@@ -1028,6 +1265,9 @@ export function useVoiceAgent({
     resumeAudio,
     setSelectedOutputId: handleSelectOutputId,
     setPlaybackMode: handleTogglePlaybackMode,
+    setFocusLevel: handleSetFocusLevel,
+    setAutoCutSeconds: handleSetAutoCutSeconds,
+    lockVoiceBaseline: handleLockVoiceBaseline,
     triggerDraftNow,
     endSession,
     runSampleReplay,

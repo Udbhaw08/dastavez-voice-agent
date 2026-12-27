@@ -126,6 +126,12 @@ export default function HomePage() {
             audioBlocked={agent.audioBlocked}
             audioDiagnostics={agent.audioDiagnostics}
             selectedOutputId={agent.selectedOutputId}
+            focusLevel={agent.focusLevel}
+            autoCutSeconds={agent.autoCutSeconds}
+            lockedBaselineRms={agent.lockedBaselineRms}
+            backgroundSuppressed={agent.backgroundSuppressed}
+            workletActive={agent.workletActive}
+            silenceRemainingSec={agent.silenceRemainingSec}
             errorMessage={agent.errorMessage}
             transcript={agent.transcript}
             toolLogs={agent.toolLogs}
@@ -136,6 +142,9 @@ export default function HomePage() {
             onResumeAudio={agent.resumeAudio}
             onSelectOutputId={agent.setSelectedOutputId}
             onTogglePlaybackMode={agent.setPlaybackMode}
+            onSetFocusLevel={agent.setFocusLevel}
+            onSetAutoCutSeconds={agent.setAutoCutSeconds}
+            onLockVoiceBaseline={agent.lockVoiceBaseline}
             onDraftNow={agent.triggerDraftNow}
             onEnd={agent.endSession}
             onRunSample={agent.runSampleReplay}
