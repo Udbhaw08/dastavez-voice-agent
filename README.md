@@ -1,5 +1,6 @@
 # Dastavez — Voice Rant to Formal Dispute Packet
 
+> **Live Demo:** https://dastavez-voice-agent-nine.vercel.app  
 > Speak casually in **Hinglish, Hindi, or Indian English** about a real-life annoyance (withheld PG deposit, damaged delivery, overcharged bill, broken Wi-Fi). **Dastavez** listens, asks *only* the missing factual questions, and builds a send-ready formal email, WhatsApp follow-up, chronological timeline, and missing-proof checklist **live while you talk**.
 
 ---
@@ -107,7 +108,7 @@ npm run build  # Type-checks and builds production Next.js bundle
 
 ## 7. Real-Person Test Log
 
-> Tested live by a **friend** on the deployed Vercel app (`https://dastavez-voice-agent.vercel.app`) without coaching.
+> Tested live by a **friend** on the deployed Vercel app (`https://dastavez-voice-agent-nine.vercel.app`) without coaching.
 
 | # | Issue / Feedback From Friend | Status & Fix Applied |
 | :--- | :--- | :--- |
