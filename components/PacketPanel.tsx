@@ -7,7 +7,6 @@ import {
   Clock3,
   Copy,
   Download,
-  FileCode2,
   Loader2,
   Mail,
   MessageCircle,
@@ -16,12 +15,12 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import {
-  buildLatexPacket,
   buildMailtoHref,
   buildMarkdownPacket,
   buildPrintableHtml,
   buildWhatsAppUrl,
 } from "@/lib/exporters";
+import { generatePacketPdfBytes } from "@/lib/pdfGenerator";
 import {
   formatCategoryLabel,
   formatMissingFieldLabel,
@@ -80,33 +79,14 @@ export function PacketPanel({ packet, onChange, onReset }: PacketPanelProps) {
     URL.revokeObjectURL(url);
   };
 
-  const downloadLatex = () => {
-    const content = buildLatexPacket(packet);
-    const blob = new Blob([content], { type: "application/x-tex;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "dastavez-dispute-packet.tex";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const downloadLatexPdf = async () => {
+  const downloadPdf = async () => {
     setPdfLoading(true);
     setPdfError(null);
     try {
-      const res = await fetch("/api/export-pdf", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packet }),
+      const pdfBytes = await generatePacketPdfBytes(packet);
+      const blob = new Blob([new Uint8Array(pdfBytes)], {
+        type: "application/pdf",
       });
-
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || "Could not compile LaTeX PDF.");
-      }
-
-      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -115,7 +95,7 @@ export function PacketPanel({ packet, onChange, onReset }: PacketPanelProps) {
       URL.revokeObjectURL(url);
     } catch (err) {
       setPdfError(
-        err instanceof Error ? err.message : "LaTeX PDF generation failed.",
+        err instanceof Error ? err.message : "PDF generation failed.",
       );
     } finally {
       setPdfLoading(false);
@@ -128,7 +108,7 @@ export function PacketPanel({ packet, onChange, onReset }: PacketPanelProps) {
     // which prevents writing the generated document.
     const win = window.open("", "_blank");
     if (!win) {
-      setPdfError("Popup blocked. Allow popups for localhost or use PDF (LaTeX).");
+      setPdfError("Popup blocked. Allow popups for this site or use Download PDF.");
       return;
     }
     win.document.open();
@@ -525,17 +505,8 @@ export function PacketPanel({ packet, onChange, onReset }: PacketPanelProps) {
 
           <button
             type="button"
-            onClick={downloadLatex}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card px-3 py-2 text-xs font-medium text-ink hover:bg-paper transition"
-          >
-            <FileCode2 className="h-3.5 w-3.5" />
-            .tex
-          </button>
-
-          <button
-            type="button"
             disabled={pdfLoading}
-            onClick={downloadLatexPdf}
+            onClick={downloadPdf}
             className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accentSoft px-3 py-2 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-50 transition"
           >
             {pdfLoading ? (
@@ -543,7 +514,7 @@ export function PacketPanel({ packet, onChange, onReset }: PacketPanelProps) {
             ) : (
               <Download className="h-3.5 w-3.5" />
             )}
-            {pdfLoading ? "Compiling..." : "PDF (LaTeX)"}
+            {pdfLoading ? "Generating..." : "Download PDF"}
           </button>
 
           <button

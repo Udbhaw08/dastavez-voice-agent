@@ -7,12 +7,13 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --experimental-strip-types --test lib/packetReducer.test.ts lib/audioProcessing.test.ts lib/pcmAudio.test.ts"
+    "test": "node --experimental-strip-types --test lib/packetReducer.test.ts lib/audioProcessing.test.ts lib/pcmAudio.test.ts lib/pdfGenerator.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
     "lucide-react": "^1.96.0",
     "next": "^16.5.3",
+    "pdf-lib": "^1.17.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

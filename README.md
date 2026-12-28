@@ -66,7 +66,7 @@ npm run build  # Type-checks and builds production Next.js bundle
 | File | Responsibility |
 | :--- | :--- |
 | `app/api/session/route.ts` | Server-only route that creates the `gemini-live-1` interaction (`store: false`, `audio_config` VAD sensitivity & silence duration) and returns an interaction-scoped ephemeral `auth_token`. |
-| `app/api/export-pdf/route.ts` | Server-side LaTeX → PDF route (uses local `tectonic` binary when `TECTONIC_PATH` is set; gracefully falls back to `.tex` / `Print View` on Vercel serverless). |
+| `lib/pdfGenerator.ts` | Pure-JS client-side A4 PDF generator (`pdf-lib`) — works identically on Vercel, localhost, and mobile browsers with zero server binary required. |
 | `lib/agentConfig.ts` | System prompt (with primary-speaker focus guardrail), Hinglish/Hindi/English directives, starter scenarios, and the 4 tool JSON Schemas (`update_case_details`, `add_timeline_event`, `record_evidence_item`, `draft_final_packet`). |
 | `lib/audioProcessing.ts` | Pure, unit-tested DSP gate thresholds (`Off / Balanced / Strict`) and 5-second silence auto-cut evaluator. |
 | `public/worklets/speaker-focus-processor.js` | Off-main-thread `AudioWorkletProcessor` near-field RMS gate that smoothly attenuates softer far-field background voices before WebRTC transmission. |
@@ -74,7 +74,7 @@ npm run build  # Type-checks and builds production Next.js bundle
 | `hooks/useVoiceAgent.ts` | Full WebRTC lifecycle, `AudioWorklet` focus pipeline, 5s silence auto-cut timer, mic/speaker meters, transcript deduplication, barge-in handling, reconnection guard, and tool-call roundtrip. |
 | `components/VoiceConsole.tsx` | Left pane: voice orb, **Voice Focus** & **Auto-Reply (3s/5s)** controls, live filtering & countdown badges, transcript, collapsible live tool-call trace. |
 | `components/AudioCheckPanel.tsx` | Built-in **Mic & Speaker Check** (zero API quota): chime test, mic test, **Lock My Voice (2s)** baseline capture, speaker output selector, live playback diagnostics. |
-| `components/PacketPanel.tsx` | Right pane: inline-editable facts, timeline, toggleable evidence checklist, Email / WhatsApp / Next Step tabs, export bar (`.md`, `.tex`, `PDF (LaTeX)`, `Print View`, `mailto:`, `wa.me`). |
+| `components/PacketPanel.tsx` | Right pane: inline-editable facts, timeline, toggleable evidence checklist, Email / WhatsApp / Next Step tabs, export bar (`.md`, `Download PDF`, `Print View`, `mailto:`, `wa.me`). |
 | `lib/exporters.ts` | Pure builders for Markdown, LaTeX (`.tex`), HTML-escaped Printable View, `mailto:`, and `wa.me` links. |
 
 ---
@@ -91,8 +91,9 @@ npm run build  # Type-checks and builds production Next.js bundle
 2. **5-Second Silence Auto-Cut (Automatic Turn Commit):**
    - Users wanted the agent to reliably stop listening and reply after a short pause without needing to tap a button.
    - Combines **native `audio_config.silence_duration_ms: 5000`** (`Off` / `3s` / **`5s`**) with a visible live countdown chip (**`Sending turn in 4s… 3s…`**) and a client-side safety commit (`mode: "immediate"`) if ambient room noise keeps server VAD open.
-3. **LaTeX PDF Export (`.tex` + Tectonic) & Built-in Mic/Speaker Check:**
-   - Added real LaTeX generation (`lib/exporters.ts`) with server-side Tectonic compilation (`POST /api/export-pdf`), `.tex` download, and a zero-quota **Mic & Speaker Check** panel showing live `<audio>` playback state (`el: playing`, `elMuted: false`, `ctx: running`).
+3. **Cross-Platform PDF Download (`pdf-lib`) & Built-in Mic/Speaker Check:**
+   - Replaced the server-side Tectonic compiler (which failed on Vercel serverless with `No LaTeX compiler configured`) with a **pure-JS client-side A4 PDF generator (`lib/pdfGenerator.ts`)** styled with Dastavez's warm-paper + forest-green typography — works instantaneously online, on mobile, and offline!
+   - Added a zero-quota **Mic & Speaker Check** panel showing live playback diagnostics (`tx: ws-pcm`, `ctx: running`, `pkts`).
 
 ---
 
@@ -126,5 +127,5 @@ npm run build  # Type-checks and builds production Next.js bundle
 4. **Hinglish ASR script bias:** Passing `language: "hi-IN"` biased user transcripts into Devanagari even for English words; switched `"hinglish"` mode to `en-IN` so transcripts render cleanly in Roman script while still understanding Hindi.
 5. **Duplicate `transcript_id` bubbles:** Gemini Live occasionally emitted the same finalized sentence under two `transcript_id` values; added consecutive same-speaker text deduplication in `hooks/useVoiceAgent.ts`.
 6. **`window.open` + `noopener` broke Print View & LaTeX `\\[` quirk:** Passing `noopener` made `window.open()` return `null` in Chrome (fixed by setting `win.opener = null` after writing). In LaTeX export, `Sincerely,\\` followed by `[Your Name]` triggered `! Missing number` (fixed by emitting `\\{}`).
-7. **Local `tectonic.exe` not available on Vercel Linux serverless:** `PDF (LaTeX)` compiles real PDFs locally; on Vercel, users cleanly use **`.tex` download** or **`Print View` → Save as PDF**.
+7. **Tectonic binary unavailable on Vercel serverless:** Clicking PDF online originally returned `No LaTeX compiler configured`. Fixed permanently by switching `Download PDF` to pure-JS client-side **`pdf-lib`** (`lib/pdfGenerator.ts`) and removing the `.tex` button and dead `/api/export-pdf` route.
 8. **Spoken Hinglish numbers & placeholder fields:** Phrases like *"pandrah hazaar"* can still be misparsed in noisy rooms, so the ₹ Amount input stays inline-editable. Unknown personal fields remain `[Your Name]` / `[Your UPI ID]` placeholders so the agent never fabricates data.
